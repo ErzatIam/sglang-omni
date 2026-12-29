@@ -26,8 +26,7 @@ from sglang_omni.models.personaplex.request_builders import (
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import CONTROL, INTERRUPT, SAY, SESSION_CONTROL
-
-from .test_model_runner import FakeModel, make_runner
+from tests.unit_test.fixtures.personaplex_fakes import FakeModel, make_runner
 
 CALL = SessionIdentity("call")
 PROMPT_IDS = [11, 12, 13]

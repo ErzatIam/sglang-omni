@@ -15,6 +15,7 @@ from sglang_omni.client.client import Client
 from sglang_omni.models.personaplex import config as personaplex_config
 from sglang_omni.models.personaplex.architecture import SAMPLE_RATE, SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.config import (
+    LM_STAGE,
     PersonaPlexPipelineConfig,
     PersonaPlexSessionPipelineConfig,
     PersonaPlexSessionSampling,
@@ -32,12 +33,14 @@ from sglang_omni.models.personaplex.stages import (
 )
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
+    GRAPH_INPUT,
     ChunkPayload,
     OutputChunk,
     SessionIdentity,
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import SAY, control_type
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.output import (
@@ -211,6 +214,7 @@ class ScriptedPipeline:
         self.confirms_input_first = confirms_input_first
         self.opened: list[OmniRequest] = []
         self.appended: list[TimedChunk] = []
+        self.controls: list[tuple[TimedChunk, list[str] | None]] = []
         self.outputs: asyncio.Queue[OutputChunk | None] = asyncio.Queue()
 
     def health(self) -> dict[str, bool]:
@@ -270,6 +274,16 @@ class ScriptedPipeline:
             self.put(chunk, "audio", unit, eos=chunk.eos)
             self.put(chunk, "audio", None, kind="input_done")
         return chunk.seq
+
+    async def control_session(
+        self,
+        session_identity: SessionIdentity,
+        event: TimedChunk,
+        *,
+        stages: list[str] | None = None,
+        should_preempt: bool = False,
+    ) -> None:
+        self.controls.append((event, stages))
 
     async def session_outputs(
         self, session_identity: SessionIdentity
@@ -346,3 +360,41 @@ def test_a_call_over_the_websocket_streams_speech_and_its_transcript(
     ]
     assert "".join(transcript) == "w0 w1 "
     assert events[-1]["response"]["status"] == "completed"
+
+
+@pytest.mark.parametrize("is_cpu", [False, True])
+def test_text_to_say_reaches_the_lm_and_blank_text_is_refused(
+    model_dir: Path, monkeypatch: pytest.MonkeyPatch, is_cpu: bool
+) -> None:
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: is_cpu)
+    pipeline = ScriptedPipeline(confirms_input_first=is_cpu)
+    client = Client(pipeline)
+    config = PersonaPlexSessionPipelineConfig(model_path=model_dir)
+    app = create_app(
+        client,
+        model_name="personaplex",
+        realtime_deployment=create_realtime_deployment(client, config),
+    )
+    with TestClient(app).websocket_connect("/v1/realtime") as websocket:
+        websocket.send_json(
+            {"event_id": "update", "type": "session.update", "session": {}}
+        )
+        while websocket.receive_json()["type"] != "session.updated":
+            pass
+        for text in ("It is raining.", "  "):
+            websocket.send_json(
+                {"event_id": f"say {text}", "type": "sglang.say", "text": text}
+            )
+        error = websocket.receive_json()
+
+    assert error["type"] == "error"
+    assert error["error"]["code"] == "invalid_request"
+    ((event, stages),) = pipeline.controls
+    assert event.payload == {"type": SAY, "text": "It is raining."}
+    assert stages is None
+    graph = config.session_graph()
+    if is_cpu:
+        ((target, _),) = graph.control_targets(GRAPH_INPUT, control_type(event))
+        assert graph.nodes[target].stages == (LM_STAGE,)
+    else:
+        assert graph is None

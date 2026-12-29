@@ -8,7 +8,7 @@ A Moshi session never reads the first caller frame and reads frame j at forward 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import torch
 from sentencepiece import SentencePieceProcessor
@@ -16,6 +16,7 @@ from sglang.srt.managers.schedule_batch import Req
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.models.personaplex.architecture import TEXT_MARKER_IDS
+from sglang_omni.models.personaplex.given_speech import GivenPiece, GivenSpeech
 from sglang_omni.models.personaplex.payload_types import UNIT_FORMAT, PersonaPlexState
 from sglang_omni.models.personaplex.request_builders import (
     LMInputs,
@@ -29,6 +30,7 @@ from sglang_omni.models.personaplex.request_builders import (
 from sglang_omni.models.personaplex.timeline import Timeline, no_codes
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.streams import SAY, control_type
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
@@ -53,6 +55,7 @@ class LMHistory:
 @dataclass(kw_only=True)
 class LMSessionState:
     sampling: RequestSampling
+    given_speech: GivenSpeech = field(default_factory=GivenSpeech)
     history: LMHistory | None = None
     # The unit in progress when the LM is its own Session node.
     unit_chunk: TimedChunk | None = None
@@ -82,6 +85,24 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
         # Note (wilsonzheng0327): The bridge registers a session before calling
         # open, so a close can follow an open that raised.
         self.states.pop(session_identity, None)
+
+    def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
+        if control_type(event) == SAY:
+            self.states[session_identity].given_speech.add(
+                self.given_pieces(event.payload["text"])
+            )
+        else:
+            pass
+
+    def given_pieces(self, text: str) -> list[GivenPiece]:
+        tokens = self.tokenizer.encode(" ".join(text.split()))
+        return [
+            GivenPiece(
+                token=token,
+                starts_word=self.tokenizer.id_to_piece(token).startswith(WORD_BOUNDARY),
+            )
+            for token in tokens
+        ]
 
     def prepare_unit(
         self,
@@ -118,9 +139,11 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
         self, session: LMSessionState, state: PersonaPlexState
     ) -> LMHistory:
         timeline = timeline_from_state(state, no_codes())
+        model_inputs = new_model_inputs(timeline, session.sampling)
+        model_inputs["given_speech"] = session.given_speech
         return LMHistory(
             timeline=timeline,
-            model_inputs=new_model_inputs(timeline, session.sampling),
+            model_inputs=model_inputs,
             next_text_id=int(timeline.prefill_tokens[-1, 0]),
         )
 

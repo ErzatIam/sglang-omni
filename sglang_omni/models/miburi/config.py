@@ -11,6 +11,7 @@ from sglang_omni.models.personaplex.config import (
     LM_STAGE,
     MIMI_ENCODE_STAGE,
     PREPROCESSING_STAGE,
+    SAY_INPUT,
     PersonaPlexSessionPipelineConfig,
     personaplex_session_stages_factory,
 )
@@ -79,7 +80,7 @@ class MiburiPipelineConfig(PersonaPlexSessionPipelineConfig):
                     LM_STAGE,
                     CODE2WAV_STAGE,
                 ],
-                inputs=[GRAPH_INPUT],
+                inputs=[GRAPH_INPUT, SAY_INPUT],
             ),
             GESTURE_NODE: SessionNodeConfig(
                 stages=[GESTURE_STAGE], inputs=[f"{SPEECH_NODE}:{AGENT_FRAMES}"]

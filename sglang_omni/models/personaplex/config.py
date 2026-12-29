@@ -17,6 +17,7 @@ from sglang_omni.config.schema import (
     FactoryArgs,
     PipelineConfig,
     PlacementConfig,
+    SessionControlEdgeConfig,
     SessionNodeConfig,
     StageConfig,
 )
@@ -29,7 +30,7 @@ from sglang_omni.models.personaplex.payload_types import INPUT_END_FORMAT, UNIT_
 from sglang_omni.models.personaplex.session_hooks import PERSONAPLEX_REPLY
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.session import GRAPH_INPUT
-from sglang_omni.proto.streams import PluginPort
+from sglang_omni.proto.streams import SAY, PluginPort
 from sglang_omni.utils.cpu import compute_thread_defaults
 
 MODEL_STAGES_PREFIX = "sglang_omni.models.personaplex.stages"
@@ -44,6 +45,8 @@ DEFAULT_LM_MAX_RUNNING_REQUESTS = 1
 LM_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.3
 # In the LM's process, Mimi's OpenMP threads would run on the cores of the LM's own.
 CODE2WAV_PROCESS = CODE2WAV_STAGE if current_platform.is_cpu() else LM_STAGE
+# The client's text to say reaches the Session node that holds the LM.
+SAY_INPUT = SessionControlEdgeConfig(kind="control", source=GRAPH_INPUT, event=SAY)
 # A live unit leaves no time to read the bf16 weights from host memory.
 SESSION_LM_QUANTIZATION = "w8a8_int8" if current_platform.is_cpu() else None
 
@@ -184,7 +187,8 @@ def overlapping_session_nodes() -> dict[str, SessionNodeConfig]:
             stages=[PREPROCESSING_STAGE, MIMI_ENCODE_STAGE], inputs=[GRAPH_INPUT]
         ),
         LM_STAGE: SessionNodeConfig(
-            stages=[LM_STAGE], inputs=[f"{MIMI_ENCODE_STAGE}:{UNIT_FORMAT}"]
+            stages=[LM_STAGE],
+            inputs=[f"{MIMI_ENCODE_STAGE}:{UNIT_FORMAT}", SAY_INPUT],
         ),
         CODE2WAV_STAGE: SessionNodeConfig(
             stages=[CODE2WAV_STAGE],

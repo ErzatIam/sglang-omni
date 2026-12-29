@@ -12,7 +12,8 @@ from sglang_omni.models.personaplex.config import (
 from sglang_omni.models.personaplex.prompts import is_moshi_checkpoint, packaged_voices
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import OutputChunk
+from sglang_omni.proto.session import OutputChunk, TimedChunk
+from sglang_omni.proto.streams import CONTROL, SAY, SESSION_CONTROL
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
@@ -29,7 +30,7 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.overlapped import OverlappedFramesAdapter
 from sglang_omni.serve.realtime.schema import SessionConfiguration
-from sglang_omni.serve.realtime.types import MS_PER_SECOND, Capabilities
+from sglang_omni.serve.realtime.types import MS_PER_SECOND, Capabilities, ProtocolError
 
 
 def build_session_request(
@@ -117,6 +118,30 @@ class PersonaPlexOutputConverter:
         return events
 
 
+class PersonaPlexAdapter(CoordinatorAdapter):
+    async def say(self, text: str) -> None:
+        """Queue text for the LM, which speaks it in the session's voice."""
+        assert self.session_identity is not None
+        if text.strip():
+            await self.client.control_session(
+                self.session_identity,
+                TimedChunk(
+                    CONTROL,
+                    0,
+                    0,
+                    0,
+                    {"type": SAY, "text": text},
+                    format=SESSION_CONTROL,
+                ),
+            )
+        else:
+            raise ProtocolError("invalid_request", "the text to say is blank", "text")
+
+
+class OverlappedPersonaPlexAdapter(PersonaPlexAdapter, OverlappedFramesAdapter):
+    """Speaks given text in a pipeline whose stages work on consecutive units at once."""
+
+
 def create_realtime_deployment(
     client: Client, pipeline_config: PersonaPlexSessionPipelineConfig
 ) -> RealtimeDeployment:
@@ -140,12 +165,12 @@ def create_realtime_deployment(
     )
 
     adapter_class = (
-        OverlappedFramesAdapter
+        OverlappedPersonaPlexAdapter
         if pipeline_config.overlaps_units()
-        else CoordinatorAdapter
+        else PersonaPlexAdapter
     )
 
-    def create_adapter() -> CoordinatorAdapter:
+    def create_adapter() -> PersonaPlexAdapter:
         return adapter_class(
             client,
             request_builder=lambda session: build_session_request(

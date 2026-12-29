@@ -155,6 +155,16 @@ The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with the
 
 The whole session is one response: `response.created` arrives with the first output, each unit brings 80 ms of agent audio (160 ms for the first), and `response.done` follows the end of the input. The open [Kyutai Moshi](../cookbook/moshi.md) checkpoints serve on the same variant without a voice or role prompt; their first unit returns no audio. The transcript is the words the model speaks, streamed word piece by word piece. `response.cancel` and `conversation.item.truncate` are answered with `not_supported`, and the capabilities grant neither `supports_cancel` nor `supports_truncate`: a client can only mute its own playback, and the model keeps talking. The session variant only accepts `/v1/realtime` requests; use the default pipeline for `/generate` and chat completions.
 
+`sglang.say` gives the conversation words from outside, such as a tool result or the answer of another language model, and the model speaks them in its own voice:
+
+```json
+{"event_id": "say-1", "type": "sglang.say", "text": "It is raining in Seattle right now."}
+```
+
+The text starts once the agent has been quiet for 0.8 s, so the sentence it is saying is finished first. From there the model sets the pace: each word is spoken where the model would have started a word of its own, or after 0.5 s without one. Several texts are spoken in order, and they appear in the transcript like the model's own words. Send speech, not markup, and write numbers the way they are read ("fifty two degrees"). The model pronounces the text itself, so uncommon names can come out garbled. A text that has started is spoken to its end, also when the user talks over it, and text still waiting when the input ends is not spoken.
+
+The model does not know that a text is coming: after a question it may begin an answer of its own before the text arrives.
+
 ### Native Full Duplex with Motion: MIBURI
 
 [MIBURI](https://github.com/m-hamza-mughal/miburi) is served from its checkpoint and holds a full-duplex conversation with body and face motion: a Moshi-family speech LM runs the conversation as [PersonaPlex](#native-full-duplex-personaplex) does, and a gesture LM reads each 80 ms agent frame's text token and Mimi codes and publishes SMPL-X motion on the reply's clock. Serving needs only the checkpoint: the gesture LM and its motion codecs are implemented in SGLang-Omni. [MIBURI](../cookbook/miburi.md) covers its installation and the playground's SMPL-X body.
